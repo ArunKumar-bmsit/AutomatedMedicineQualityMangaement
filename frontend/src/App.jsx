@@ -9,7 +9,10 @@ import {
   Tooltip,
   Legend,
 } from 'chart.js';
-import { Line } from 'react-chartjs-2';
+import DataTable from './components/DataTable';
+import ChartCard from './components/ChartCard';
+import Header from './components/Header';
+import ConnectionStatus from './components/ConnectionStatus';
 import 'chart.js/auto';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend);
@@ -17,11 +20,6 @@ ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip,
 const API_BASE = 'http://localhost:5000';
 const LIMIT = 10;
 
-const statusColors = {
-  safe: 'bg-emerald-500',
-  unsafe: 'bg-red-500',
-  pending: 'bg-yellow-400',
-};
 
 export default function App() {
   const [items, setItems] = useState([]);
@@ -156,74 +154,24 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col">
-      {/* Header */}
-      <header className="bg-gradient-to-r from-sky-500 to-cyan-400 text-white py-6 px-4 shadow-lg">
-        <h1 className="text-2xl font-bold">Medicine Monitoring Dashboard</h1>
-        <p className="opacity-90">Latest {LIMIT} readings with ML predictions</p>
-      </header>
+    <div className="min-h-screen flex flex-col bg-gray-100">
+      <Header limit={LIMIT} />
 
       <main className="flex-1 container mx-auto px-4 py-6">
-        {/* Controls */}
-        <div className="flex items-center gap-4">
-          <span className="text-sm text-slate-600">
-            {socketConnected ? 'Real-time connected' : 'Socket disconnected'}
-          </span>
-        </div>
+        <ConnectionStatus connected={socketConnected} />
 
         {/* Layout Grid */}
         <div className="grid md:grid-cols-3 gap-6">
           {/* Data Table */}
           <div className="md:col-span-2 order-2 md:order-1">
-            <div className="overflow-x-auto bg-white rounded-xl shadow max-h-[600px]">
-              <table className="min-w-full text-sm">
-                <thead className="bg-slate-100 text-slate-700 font-medium sticky top-0">
-                  <tr>
-                    <th className="py-3 px-2 text-left">#</th>
-                    <th className="py-3 px-2 text-left">Timestamp</th>
-                    <th className="py-3 px-2 text-left">Temp (°C)</th>
-                    <th className="py-3 px-2 text-left">Humidity (%)</th>
-                    <th className="py-3 px-2 text-left">Lux</th>
-                    <th className="py-3 px-2 text-left">Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {items.map((item, idx) => (
-                    <tr key={item._id || idx}>
-                      <td className="py-2 px-2 tabular-nums">{idx + 1}</td>
-                      <td className="py-2 px-2">
-                        {new Date(item.timestamp || item.createdAt).toLocaleString()}
-                      </td>
-                      <td className="py-2 px-2 tabular-nums">{item.temperature}</td>
-                      <td className="py-2 px-2 tabular-nums">{item.humidity}</td>
-                      <td className="py-2 px-2 tabular-nums">{item.illuminance ?? item.lux}</td>
-                      <td className="py-2 px-2">
-                        <div className="flex items-center gap-2">
-                          <span className={`inline-block w-2.5 h-2.5 rounded-full ${statusColors[item.mlAnalysis?.status || 'pending']}`} />
-                          <span className="capitalize text-xs">{item.mlAnalysis?.status || 'pending'}</span>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable items={items} />
           </div>
 
           {/* Charts */}
           <div className="order-1 md:order-2 space-y-2">
-            <div className="bg-white rounded-xl shadow p-4">
-              <h3 className="font-medium mb-2 text-sm">Temperature (°C)</h3>
-              <Line data={tempChartData} options={tempChartOptions} height={120} />
-            </div>
-            <div className="bg-white rounded-xl shadow p-4">
-              <h3 className="font-medium mb-2 text-sm">Humidity (%)</h3>
-              <Line data={humChartData} options={humChartOptions} height={120} />
-            </div>
-            <div className="bg-white rounded-xl shadow p-4">
-              <h3 className="font-medium mb-2 text-sm">Lux</h3>
-              <Line data={luxChartData} options={luxChartOptions} height={120} />
-            </div>
+            <ChartCard title="Temperature (°C)" data={tempChartData} options={tempChartOptions} />
+            <ChartCard title="Humidity (%)" data={humChartData} options={humChartOptions} />
+            <ChartCard title="Lux" data={luxChartData} options={luxChartOptions} />
           </div>
         </div>
       </main>

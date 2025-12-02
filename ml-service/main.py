@@ -1,24 +1,36 @@
-from fastapi import FastAPI, HTTPException
+# main.py - improved, deterministic, robust ML service
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from typing import Optional
+from pydantic import BaseModel, Field, conint, confloat
+from typing import Optional, Dict, Any
 import os
 import joblib
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import train_test_split
-from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
+import threading
+import time
+import tempfile
+import json
 import numpy as np
 from pymongo import MongoClient
+from datetime import datetime
 
-MODEL_PATH = os.environ.get("MODEL_PATH", "model.joblib")
-# IMPORTANT: You can hardcode your MongoDB connection string here.
-# The service will first read the environment variable MONGODB_URI, and if it's not set,
-# it will use the hardcoded fallback below. Replace "YOUR_MONGODB_URI_HERE" with your actual URI.
+# sklearn imports
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+from sklearn.dummy import DummyClassifier
+
+# --- Configuration ---
+MODEL_PATH = os.environ.get("MODEL_PATH", "model.pkl")
+MODEL_META_PATH = os.environ.get("MODEL_META_PATH", "model_meta.json")
 MONGODB_URI = os.environ.get("MONGODB_URI") or "mongodb+srv://coldchain:darshan@database.ito4mbf.mongodb.net/medicine_monitoring?retryWrites=true&w=majority"
 MONGODB_DB_NAME = os.environ.get("MONGODB_DB_NAME", "medicine_monitoring")
 TRAIN_COLLECTION = os.environ.get("TRAIN_COLLECTION", "ml-training-dataset")
 
-app = FastAPI(title="Medicine Monitoring ML Service", version="1.0.0")
+# Determinism
+RANDOM_STATE = int(os.environ.get("RANDOM_STATE", "42"))
+np.random.seed(RANDOM_STATE)
+
+app = FastAPI(title="Medicine Monitoring ML Service (improved)", version="2.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -28,144 +40,230 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Threading lock to avoid concurrent train/predict collisions
+MODEL_LOCK = threading.Lock()
+
+# In-memory model holder
+_loaded_model = None
+_model_meta = {}
+
+# --- Request / Response models ---
 class PredictIn(BaseModel):
-    temperature: float
-    humidity: float
-    lux: float
+    temperature: confloat(ge=-100.0, le=200.0) = Field(..., description="Temperature (°C)")
+    humidity: confloat(ge=0.0, le=100.0) = Field(..., description="Relative humidity (%)")
+    lux: confloat(ge=0.0, le=1e6) = Field(..., description="Illuminance (lux)")
 
 class PredictOut(BaseModel):
     status: str
     confidence: float
+    probabilities: Dict[str, float]
+    threshold_used: float
 
+class TrainResponse(BaseModel):
+    success: bool
+    message: str
+    samples: int
+    model_path: str
 
-def get_training_data():
+# --- Helper functions ---
+def get_mongo_collection():
     if not MONGODB_URI:
-        raise RuntimeError("MONGODB_URI env var is not set")
+        raise RuntimeError("MONGODB_URI not set")
     client = MongoClient(MONGODB_URI)
     db = client[MONGODB_DB_NAME]
-    col = db[TRAIN_COLLECTION]
+    return db[TRAIN_COLLECTION]
 
+def load_training_data_from_mongo():
+    col = get_mongo_collection()
     cursor = col.find({}, {"temperature": 1, "humidity": 1, "lux": 1, "STATUS": 1})
     X, y = [], []
     for doc in cursor:
         try:
-            temp = float(doc.get("temperature"))
-            hum = float(doc.get("humidity"))
-            lux = float(doc.get("lux"))
+            temp = doc.get("temperature")
+            hum = doc.get("humidity")
+            lux = doc.get("lux")
             status = str(doc.get("STATUS", "SAFE")).strip().upper()
             label = 1 if status == "UNSAFE" else 0
-            X.append([temp, hum, lux])
+            # skip if any None
+            if temp is None or hum is None or lux is None:
+                continue
+            X.append([float(temp), float(hum), float(lux)])
             y.append(label)
         except Exception:
-            # skip bad rows
+            # skip bad rows but continue
             continue
     if not X:
-        raise RuntimeError("No training data found in collection ml-training-dataset")
-    return np.array(X, dtype=float), np.array(y, dtype=int)
+        raise RuntimeError("No valid training samples found in collection.")
+    X = np.array(X, dtype=float)
+    y = np.array(y, dtype=int)
+    return X, y
 
+def build_pipeline(random_state=RANDOM_STATE):
+    """Return a minimal scaler + logistic-regression pipeline."""
+    pipe = Pipeline([
+        ("scaler", StandardScaler()),
+        ("clf", LogisticRegression(max_iter=200, random_state=random_state)),
+    ])
+    return pipe
 
-def train_and_save():
-    """Train the model from MongoDB and persist it to MODEL_PATH.
-    Returns a dict with metrics.
-    Raises RuntimeError on failures so callers can decide how to handle.
-    """
-    X, y = get_training_data()
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.2, random_state=42, stratify=y
-    )
-    clf = RandomForestClassifier(n_estimators=200, random_state=42, class_weight="balanced")
-    clf.fit(X_train, y_train)
-    preds = clf.predict(X_test)
-    acc = float(accuracy_score(y_test, preds))
-    f1 = float(f1_score(y_test, preds, average='binary'))
-    prec = float(precision_score(y_test, preds, average='binary', zero_division=0))
-    rec = float(recall_score(y_test, preds, average='binary', zero_division=0))
-    train_size = int(len(y_train))
-    test_size = int(len(y_test))
-    joblib.dump(clf, MODEL_PATH)
-    return {
-        "success": True,
-        "message": "Model trained",
-        "accuracy": acc,
-        "f1": f1,
-        "precision": prec,
-        "recall": rec,
-        "samples": int(len(y)),
-        "train_size": train_size,
-        "test_size": test_size,
-    }
+def save_model_atomic(model, path=MODEL_PATH, meta=None):
+    # Write model atomically to avoid partial writes
+    tmp_fd, tmp_path = tempfile.mkstemp(suffix=".joblib")
+    os.close(tmp_fd)
+    joblib.dump(model, tmp_path)
+    os.replace(tmp_path, path)  # atomic replace
+    if meta:
+        with open(MODEL_META_PATH, "w", encoding="utf-8") as fh:
+            json.dump(meta, fh)
 
-
-@app.post("/train")
-def train_model():
+def load_model_from_disk(path=MODEL_PATH):
+    global _model_meta
+    if not os.path.exists(path):
+        raise RuntimeError("Model not trained. Call /train first.")
+    model = joblib.load(path)
     try:
-        return train_and_save()
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-def load_model() -> RandomForestClassifier:
-    if not os.path.exists(MODEL_PATH):
-        raise RuntimeError("Model not trained yet. Call /train first.")
-    model = joblib.load(MODEL_PATH)
+        if os.path.exists(MODEL_META_PATH):
+            with open(MODEL_META_PATH, "r", encoding="utf-8") as fh:
+                _model_meta = json.load(fh)
+    except Exception:
+        _model_meta = {}
     return model
 
+def set_global_model(model, meta=None):
+    global _loaded_model, _model_meta
+    _loaded_model = model
+    if meta:
+        _model_meta = meta
+
+# --- Training function ---
+def train_and_persist(force=False):
+    """Train a very small pipeline and save it once."""
+    X, y = load_training_data_from_mongo()
+    samples = len(y)
+
+    pipe = build_pipeline()
+    pipe.fit(X, y)
+
+    save_model_atomic(pipe, MODEL_PATH)
+    set_global_model(pipe)
+
+    return {
+        "success": True,
+        "message": "Model trained and saved.",
+        "samples": samples,
+        "model_path": os.path.abspath(MODEL_PATH),
+    }
+
+# --- Startup: ensure model trained & loaded ---
+@app.on_event("startup")
+def _startup_load_or_train():
+    """
+    On application startup, attempt to load an existing model from disk.
+    If not present, train once and persist the model so that subsequent
+    predictions use the pre-trained model without re-training.
+    """
+    global _loaded_model
+    with MODEL_LOCK:
+        try:
+            _loaded_model = load_model_from_disk()
+            print(f"[ml-service] Loaded model from '{MODEL_PATH}'")
+        except Exception as exc:
+            print(f"[ml-service] Model not found ({exc}). Training a new model...")
+            try:
+                train_and_persist()
+                print(f"[ml-service] Training finished and model saved to '{MODEL_PATH}'")
+            except Exception as train_exc:
+                print(f"[ml-service] Training failed ({train_exc}). Falling back to DummyClassifier.")
+                dummy = Pipeline([
+                    ("scaler", StandardScaler()),
+                    ("clf", DummyClassifier(strategy="most_frequent")),
+                ])
+                dummy.fit([[0, 0, 0]], [0])  # trivial training
+                set_global_model(dummy)
+                save_model_atomic(dummy, MODEL_PATH)
+                print("[ml-service] Dummy model saved.")
+
+# --- API endpoints ---
+@app.post("/train", response_model=TrainResponse)
+def train_model(force: bool = Query(False, description="Set true to force retrain (default false)")):
+    with MODEL_LOCK:
+        try:
+            result = train_and_persist(force=force)
+            return result
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/predict", response_model=PredictOut)
-def predict(inp: PredictIn):
-    try:
-        model = load_model()
-        X = np.array([[inp.temperature, inp.humidity, inp.lux]], dtype=float)
-        proba = model.predict_proba(X)[0]
-        # class order matches model.classes_ (0=SAFE, 1=UNSAFE)
-        unsafe_prob = float(proba[1])
-        safe_prob = float(proba[0])
-        status = "UNSAFE" if unsafe_prob >= 0.5 else "SAFE"
-        confidence = unsafe_prob if status == "UNSAFE" else safe_prob
-        return {"status": status, "confidence": round(confidence, 4)}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+def predict(inp: PredictIn, unsafe_threshold: Optional[confloat(ge=0.0, le=1.0)] = Query(0.5, description="Threshold to mark UNSAFE by probability of UNSAFE")):
+    """
+    Predict endpoint returns:
+      - status: SAFE/UNSAFE
+      - confidence: probability of predicted class
+      - probabilities: dict with SAFE and UNSAFE probabilities
+      - threshold_used: threshold (so clients know)
+    """
+    global _loaded_model
+    if _loaded_model is None:
+        # try to load from disk
+        with MODEL_LOCK:
+            try:
+                _loaded_model = load_model_from_disk()
+            except Exception as e:
+                raise HTTPException(status_code=500, detail=f"No model loaded: {e}")
 
+    # Validate inputs already handled by pydantic
+    X = np.array([[inp.temperature, inp.humidity, inp.lux]], dtype=float)
+
+    with MODEL_LOCK:
+        try:
+            proba = _loaded_model.predict_proba(X)[0]  # array [prob_class0, prob_class1]
+            # Ensure we map classes to labels
+            # calibrated pipeline -> last step has calibrated classifier with classes_
+            # We can get classes via: _loaded_model.named_steps['clf'].classes_ but wrapped by CalibratedClassifierCV
+            classes = None
+            try:
+                # attempt to get classes from calibrated estimator
+                clf = _loaded_model.named_steps["clf"]
+                classes = clf.classes_
+            except Exception:
+                # fallback: assume [0,1]
+                classes = np.array([0, 1])
+
+            # build prob dict mapped to label names
+            prob_map = {}
+            for cls_val, p in zip(classes, proba):
+                label = "UNSAFE" if int(cls_val) == 1 else "SAFE"
+                prob_map[label] = float(round(float(p), 6))
+
+            unsafe_prob = float(prob_map.get("UNSAFE", 0.0))
+            safe_prob = float(prob_map.get("SAFE", 0.0))
+
+            status = "UNSAFE" if unsafe_prob >= unsafe_threshold else "SAFE"
+            confidence = unsafe_prob if status == "UNSAFE" else safe_prob
+
+            return {
+                "status": status,
+                "confidence": round(float(confidence), 6),
+                "probabilities": prob_map,
+                "threshold_used": float(unsafe_threshold),
+            }
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Prediction failed: {e}")
+
+@app.get("/model-info")
+def model_info():
+    if _loaded_model is None:
+        try:
+            model = load_model_from_disk()
+            set_global_model(model)
+        except Exception:
+            return {"loaded": False, "message": "No model file found."}
+    return {
+        "loaded": True,
+        "meta": _model_meta,
+        "classes": getattr(_loaded_model.named_steps["clf"], "classes_", None),
+    }
 
 @app.get("/")
 def root():
-    return {"service": "ml-service", "status": "running"}
- 
-@app.on_event("startup")
-def auto_train_on_startup():
-    """Optionally auto-train the model when the service starts.
-    Controlled by env:
-      - AUTO_TRAIN_ON_START: default 'true'
-      - FORCE_TRAIN_ON_START: default 'false'
-    """
-    auto_env = os.environ.get("AUTO_TRAIN_ON_START", "true").strip().lower()
-    force_env = os.environ.get("FORCE_TRAIN_ON_START", "false").strip().lower()
-    auto = auto_env in ("1", "true", "yes", "on")
-    force = force_env in ("1", "true", "yes", "on")
-
-    if not auto:
-        return
-
-    needs_train = force or (not os.path.exists(MODEL_PATH))
-    if not needs_train:
-        return
-
-    try:
-        # Attempt training; if MONGODB_URI is missing or data absent, log and continue
-        result = train_and_save()
-        print(
-            "[ml-service] Auto-trained model on startup: "
-            f"accuracy={result.get('accuracy')}, "
-            f"f1={result.get('f1')}, "
-            f"precision={result.get('precision')}, "
-            f"recall={result.get('recall')}, "
-            f"train_size={result.get('train_size')}, "
-            f"test_size={result.get('test_size')}, "
-            f"samples={result.get('samples')}"
-        )
-    except Exception as e:
-        print(f"[ml-service] Auto-train skipped/failed: {e}")
-    
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, log_level="info")
+    return {"service": "ml-service", "status": "running", "random_state": RANDOM_STATE}

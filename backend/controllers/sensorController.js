@@ -1,20 +1,6 @@
 const SensorData = require('../models/SensorData');
 const axios = require('axios');
 
-// Store sensor data and trigger ML analysis
-//
-// =================== PLACEHOLDER FOR ML INTEGRATION ===================
-// Your friend can connect the ML model in the triggerMLAnalysis function below.
-// Pass sensor data to your ML model and update the mlAnalysis field as needed.
-// ======================================================================
-//
-// =================== PLACEHOLDER FOR FRONTEND =========================
-// Frontend can consume the API endpoints in this controller and receive
-// real-time updates via Socket.IO events (see server.js).
-// ======================================================================
-// [Lakshmana's Part - Step 1: Receive and Store Data]
-// This function is the entry point for sensor data. It receives the data,
-// saves it to the database, and then triggers the ML analysis.
 const storeSensorData = async (req, res) => {
   console.log('------------------------------------');
   console.log('[SERVER LOG] Received new request to store sensor data...');
@@ -176,43 +162,31 @@ const triggerMLAnalysis = async (sensorData, io) => {
   // =================================================================
 
   try {
-    // --- ML MODEL SIMULATION (BEGIN) ---
-    // This `setTimeout` block is a placeholder to simulate the time your ML model takes to run.
-    // PLEASE REPLACE THIS BLOCK WITH YOUR ACTUAL ML MODEL CALL.
-    console.log('[ML LOG] Simulating a 2-second ML model processing time...');
-    setTimeout(async () => {
-      try {
-        // This is a FAKE response. Your model should generate the real one.
-        const mockMLResponse = {
-          status: Math.random() > 0.8 ? 'unsafe' : 'safe', // 20% chance of being unsafe
-          confidence: Math.random() * 0.4 + 0.6, // 60-100% confidence
-          riskFactors: Math.random() > 0.5 ? [{ factor: 'temperature_threshold', severity: 'medium' }] : []
-        };
-        console.log(`[ML LOG] Simulation complete. Result: ${mockMLResponse.status}`);
-        // --- ML MODEL SIMULATION (END) ---
+    try {
+      const mlResponse = await callMLModel(sensorData);
+      console.log(`[ML LOG] ML service responded with status: ${mlResponse.status}`);
 
-        // Update the database record with the ML analysis results
-        console.log(`[ML LOG] Updating database record ${sensorData._id} with analysis results...`);
-        const updatedData = await SensorData.findByIdAndUpdate(sensorData._id, {
-          'mlAnalysis.status': mockMLResponse.status,
-          'mlAnalysis.confidence': mockMLResponse.confidence,
+      // Update DB with ML results
+      console.log(`[ML LOG] Updating database record ${sensorData._id} with analysis results...`);
+      const updatedData = await SensorData.findByIdAndUpdate(
+        sensorData._id,
+        {
+          'mlAnalysis.status': mlResponse.status,
+          'mlAnalysis.confidence': mlResponse.confidence,
           'mlAnalysis.processedAt': new Date(),
-          'mlAnalysis.riskFactors': mockMLResponse.riskFactors
-        }, { new: true }); // {new: true} returns the updated document
+          'mlAnalysis.riskFactors': mlResponse.riskFactors || [],
+        },
+        { new: true }
+      );
 
-        console.log('[ML LOG] Database updated.');
-
-        // [Real-time Update] Emit the result to the frontend
-        // This tells the dashboard to update with the new status.
-        if (io) {
-          console.log('[ML LOG] Emitting ML analysis result to frontend...');
-          io.emit('mlResult', updatedData);
-        }
-
-      } catch (error) {
-        console.error('[ML ERROR] Error during ML analysis update:', error);
+      console.log('[ML LOG] Database updated.');
+      if (io) {
+        console.log('[ML LOG] Emitting ML analysis result to frontend...');
+        io.emit('mlResult', updatedData);
       }
-    }, 2000); // Simulates a 2-second processing time
+    } catch (error) {
+      console.error('[ML ERROR] Error during ML analysis:', error);
+    }
 
   } catch (error) {
     console.error('[ML ERROR] Error triggering ML analysis:', error);
@@ -221,6 +195,20 @@ const triggerMLAnalysis = async (sensorData, io) => {
 
 // [ML MODEL PART - To be done by your friend]
 // This function is a helper to call an external ML model API.
+const normalizeMlBase = () => {
+  const raw = process.env.ML_MODEL_URL || 'http://localhost:8000';
+  try {
+    const u = new URL(raw);
+    return u.origin; // strip any path
+  } catch {
+    try {
+      return new URL(`http://${raw}`).origin;
+    } catch {
+      return 'http://localhost:8000';
+    }
+  }
+};
+
 const callMLModel = async (sensorData) => {
   // =================== FOR YOUR FRIEND (ML PART) ===================
   // If your model is hosted on another server, this is where you'll call it.
@@ -230,8 +218,9 @@ const callMLModel = async (sensorData) => {
   //    and return a JSON response with the analysis result.
   // =================================================================
   try {
-    console.log(`[ML LOG] Calling external ML model at: ${process.env.ML_MODEL_URL}`);
-    const response = await axios.post(process.env.ML_MODEL_URL, {
+    const base = normalizeMlBase();
+    console.log(`[ML LOG] Calling external ML model at: ${base}/predict`);
+    const response = await axios.post(`${base}/predict`, {
       temperature: sensorData.temperature,
       humidity: sensorData.humidity,
       illuminance: sensorData.illuminance
