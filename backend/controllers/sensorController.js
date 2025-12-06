@@ -1,5 +1,6 @@
 const SensorData = require('../models/SensorData');
 const axios = require('axios');
+const { sendUnsafeNotificationEmail } = require('../services/emailService');
 
 const storeSensorData = async (req, res) => {
   console.log('------------------------------------');
@@ -185,6 +186,12 @@ const triggerMLAnalysis = async (sensorData, io) => {
       if (io) {
         console.log('[ML LOG] Emitting ML analysis result to frontend...');
         io.emit('mlResult', updatedData);
+      }
+
+      // Send email notification if the status is unsafe
+      if (mlResponse.status === 'unsafe') {
+        console.log('[EMAIL LOG] Unsafe condition detected. Sending email notification...');
+        sendUnsafeNotificationEmail(sensorData);
       }
     } catch (error) {
       console.error('[ML ERROR] Error during ML analysis:', error);
