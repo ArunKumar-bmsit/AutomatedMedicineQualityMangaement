@@ -52,6 +52,7 @@ class PredictIn(BaseModel):
     temperature: confloat(ge=-100.0, le=200.0) = Field(..., description="Temperature (°C)")
     humidity: confloat(ge=0.0, le=100.0) = Field(..., description="Relative humidity (%)")
     lux: confloat(ge=0.0, le=1e6) = Field(..., description="Illuminance (lux)")
+    pressure: confloat(ge=20000.0, le=120000.0) = Field(..., description="Atmospheric pressure (Pa)")
 
 class PredictOut(BaseModel):
     status: str
@@ -75,19 +76,20 @@ def get_mongo_collection():
 
 def load_training_data_from_mongo():
     col = get_mongo_collection()
-    cursor = col.find({}, {"temperature": 1, "humidity": 1, "lux": 1, "STATUS": 1})
+    cursor = col.find({}, {"temperature": 1, "humidity": 1, "lux": 1, "pressure": 1, "STATUS": 1})
     X, y = [], []
     for doc in cursor:
         try:
             temp = doc.get("temperature")
             hum = doc.get("humidity")
             lux = doc.get("lux")
+            press = doc.get("pressure")
             status = str(doc.get("STATUS", "SAFE")).strip().upper()
             label = 1 if status == "UNSAFE" else 0
             # skip if any None
-            if temp is None or hum is None or lux is None:
+            if temp is None or hum is None or lux is None or press is None:
                 continue
-            X.append([float(temp), float(hum), float(lux)])
+            X.append([float(temp), float(hum), float(lux), float(press)])
             y.append(label)
         except Exception:
             # skip bad rows but continue
@@ -212,7 +214,7 @@ def predict(inp: PredictIn, unsafe_threshold: Optional[confloat(ge=0.0, le=1.0)]
                 raise HTTPException(status_code=500, detail=f"No model loaded: {e}")
 
     # Validate inputs already handled by pydantic
-    X = np.array([[inp.temperature, inp.humidity, inp.lux]], dtype=float)
+    X = np.array([[inp.temperature, inp.humidity, inp.lux, inp.pressure]], dtype=float)
 
     with MODEL_LOCK:
         try:

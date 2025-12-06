@@ -12,6 +12,7 @@ export default function DataTable({ items }) {
             <th className="py-3 px-2 text-left">Temp (°C)</th>
             <th className="py-3 px-2 text-left">Humidity (%)</th>
             <th className="py-3 px-2 text-left">Lux</th>
+            <th className="py-3 px-2 text-left">Pressure (hPa)</th>
             <th className="py-3 px-2 text-left">Status</th>
           </tr>
         </thead>
@@ -23,6 +24,7 @@ export default function DataTable({ items }) {
               <td className="py-2 px-2 tabular-nums">{item.temperature}</td>
               <td className="py-2 px-2 tabular-nums">{item.humidity}</td>
               <td className="py-2 px-2 tabular-nums">{item.illuminance ?? item.lux}</td>
+              <td className="py-2 px-2 tabular-nums">{item.pressure ?? '—'}</td>
               <td className="py-2 px-2">
                 <div className="flex items-center gap-2">
                   <StatusDot status={item.mlAnalysis?.status} />

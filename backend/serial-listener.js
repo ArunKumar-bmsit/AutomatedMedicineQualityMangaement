@@ -9,7 +9,7 @@ require('dotenv').config();
  * validation, DB write, WebSocket broadcast and ML workflow are triggered.
  */
 function initSerialListener(options = {}) {
-  const portPath = process.env.SERIAL_PORT || options.port || 'COM3';
+  const portPath = process.env.SERIAL_PORT || options.port || 'COM14';
   const baudRate = Number(process.env.SERIAL_BAUDRATE || options.baudRate || 9600);
   const apiBase = process.env.API_BASE_URL || `http://localhost:${process.env.PORT || 5000}`;
 
@@ -24,21 +24,21 @@ function initSerialListener(options = {}) {
 
     let payload;
     try {
-      // Prefer JSON lines: {"temperature":25.4,"humidity":60.1,"illuminance":150}
       payload = JSON.parse(line);
     } catch {
-      // Fallback CSV: 25.4,60.1,150
+      // Fallback CSV: 25.4,60.1,150,1013.2
       const parts = line.split(/[ ,]+/).map(Number);
-      if (parts.length >= 3) {
+      if (parts.length >= 4) {
         payload = {
           temperature: parts[0],
           humidity: parts[1],
-          illuminance: parts[2]
+          illuminance: parts[2],
+          pressure: parts[3]
         };
-      }
+      } 
     }
 
-    if (!payload || [payload.temperature, payload.humidity, payload.illuminance].some((v) => typeof v !== 'number' || Number.isNaN(v))) {
+    if (!payload || [payload.temperature, payload.humidity, payload.illuminance].some((v) => typeof v !== 'number' || Number.isNaN(v)) || (typeof payload.pressure !== 'undefined' && (typeof payload.pressure !== 'number' || Number.isNaN(payload.pressure)))) {
       console.warn(`[serial-listener] Invalid data received: ${line}`);
       return;
     }

@@ -13,6 +13,7 @@ const storeSensorData = async (req, res) => {
       temperature: req.body.temperature,
       humidity: req.body.humidity,
       illuminance: req.body.illuminance,
+      pressure: req.body.pressure,
       timestamp: req.body.timestamp || new Date()
     });
 
@@ -29,6 +30,7 @@ const storeSensorData = async (req, res) => {
         temperature: savedData.temperature,
         humidity: savedData.humidity,
         illuminance: savedData.illuminance,
+        pressure: savedData.pressure,
         timestamp: savedData.timestamp,
         mlAnalysis: savedData.mlAnalysis
       });
@@ -223,7 +225,8 @@ const callMLModel = async (sensorData) => {
     const response = await axios.post(`${base}/predict`, {
       temperature: sensorData.temperature,
       humidity: sensorData.humidity,
-      illuminance: sensorData.illuminance
+      lux: sensorData.illuminance,
+      pressure: sensorData.pressure
     });
 
     console.log('[ML LOG] Received response from external model.');

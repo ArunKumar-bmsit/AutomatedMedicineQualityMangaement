@@ -85,6 +85,7 @@ export default function App() {
   const tempVals = React.useMemo(() => reversed.map((i) => i.temperature), [reversed]);
   const humVals = React.useMemo(() => reversed.map((i) => i.humidity), [reversed]);
   const luxVals = React.useMemo(() => reversed.map((i) => i.illuminance ?? i.lux), [reversed]);
+const pressureVals = React.useMemo(() => reversed.map((i) => i.pressure), [reversed]);
 
   const makeData = (vals, label, color) => ({
     labels,
@@ -93,6 +94,7 @@ export default function App() {
   const tempChartData = React.useMemo(() => makeData(tempVals, 'Temperature (°C)', '#ef4444'), [labels, tempVals]);
   const humChartData = React.useMemo(() => makeData(humVals, 'Humidity (%)', '#3b82f6'), [labels, humVals]);
   const luxChartData = React.useMemo(() => makeData(luxVals, 'Lux', '#22c55e'), [labels, luxVals]);
+const pressureChartData = React.useMemo(() => makeData(pressureVals, 'Pressure (Pa)', '#8b5cf6'), [labels, pressureVals]);
 
   const makeOptions = (vals) => {
     const min = Math.min(...vals);
@@ -116,6 +118,7 @@ export default function App() {
   const tempChartOptions = React.useMemo(() => makeOptions(tempVals), [tempVals]);
   const humChartOptions = React.useMemo(() => makeOptions(humVals), [humVals]);
   const luxChartOptions = React.useMemo(() => makeOptions(luxVals), [luxVals]);
+const pressureChartOptions = React.useMemo(() => makeOptions(pressureVals), [pressureVals]);
   const chartData = React.useMemo(() => {
     const reversed = [...items].reverse();
     return {
@@ -135,6 +138,11 @@ export default function App() {
           label: 'Lux',
           data: reversed.map((i) => i.illuminance ?? i.lux),
           borderColor: '#22c55e',
+        },
+        {
+          label: 'Pressure (Pa)',
+          data: reversed.map((i) => i.pressure),
+          borderColor: '#8b5cf6',
         },
       ],
     };
@@ -172,6 +180,7 @@ export default function App() {
             <ChartCard title="Temperature (°C)" data={tempChartData} options={tempChartOptions} />
             <ChartCard title="Humidity (%)" data={humChartData} options={humChartOptions} />
             <ChartCard title="Lux" data={luxChartData} options={luxChartOptions} />
+            <ChartCard title="Pressure (Pa)" data={pressureChartData} options={pressureChartOptions} />
           </div>
         </div>
       </main>

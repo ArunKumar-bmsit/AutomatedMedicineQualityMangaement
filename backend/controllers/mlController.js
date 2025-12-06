@@ -32,11 +32,12 @@ async function trainModel(req, res) {
 // POST /api/ml/predict
 async function predict(req, res) {
   try {
-    const { temperature, humidity, lux, illuminance } = req.body || {};
+    const { temperature, humidity, lux, illuminance, pressure } = req.body || {};
     const payload = {
       temperature,
       humidity,
       lux: typeof lux !== 'undefined' ? lux : illuminance,
+      pressure,
     };
     const base = getMlBase();
     const { data } = await axios.post(`${base}/predict`, payload);

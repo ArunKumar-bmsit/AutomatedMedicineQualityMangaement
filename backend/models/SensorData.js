@@ -19,6 +19,10 @@ const sensorDataSchema = new mongoose.Schema({
     required: true,
     min: 0
   },
+  pressure: {
+    type: Number,
+    required: true,
+  },
   
   // Metadata
   

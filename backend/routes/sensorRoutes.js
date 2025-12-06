@@ -6,12 +6,12 @@ const {
   getAllSensorStatus,
   getUnsafeReadings 
 } = require('../controllers/sensorController');
-const { validateSensorData, validateTruckId } = require('../middleware/validation');
+// Validation middleware removed as per requirement
 
 // @route   POST /api/sensors/data
 // @desc    Store new sensor data from IoT devices
 // @access  Public (in production, add authentication)
-router.post('/data', validateSensorData, storeSensorData);
+router.post('/data', storeSensorData);
 
 // @route   GET /api/sensors/latest
 // @desc    Get latest sensor data
